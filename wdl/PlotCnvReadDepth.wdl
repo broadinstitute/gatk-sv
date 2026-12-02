@@ -16,6 +16,8 @@ workflow PlotCnvReadDepth {
     Boolean one_sample_per_plot = false
     String plot_prefix
     Int min_size
+    # if true, only plot variants with FILTER PASS; if false, plot variants of any FILTER status
+    Boolean pass_only = true
     Int variants_per_shard = 40
     # padding to use around CNV when plotting, as fraction of CNV length
     Float padding = 0.5
@@ -46,6 +48,7 @@ workflow PlotCnvReadDepth {
           vcf = vcf,
           variant_ids = variant_ids,
           min_size = min_size,
+          pass_only = pass_only,
           sv_base_mini_docker = sv_base_mini_docker,
           runtime_attr_override = runtime_attr_extract_cnvs
       }
@@ -124,6 +127,7 @@ task ExtractCnvs {
     File vcf
     File? variant_ids
     Int min_size
+    Boolean pass_only
     String sv_base_mini_docker
     RuntimeAttr? runtime_attr_override
   }
@@ -158,6 +162,7 @@ task ExtractCnvs {
     vcf='~{vcf}'
     min_size='~{min_size}'
     variant_ids='~{if defined(variant_ids) then variant_ids else ""}'
+    pass_only='~{pass_only}'
 
     format='%CHROM\t%POS\t%INFO/END\t%ID\t%INFO/SVTYPE\t[%SAMPLE,]\n'
     svtype_filter='(INFO/SVTYPE == "DEL" || INFO/SVTYPE == "DUP")'
@@ -166,7 +171,10 @@ task ExtractCnvs {
       mv "${variant_ids}" variant_ids.list
       filter="${svtype_filter} & ID=@variant_ids.list & ${gt_filter}"
     else
-      filter="${svtype_filter} & FILTER ~ \"PASS\" & INFO/SVLEN >= ${min_size} & ${gt_filter}"
+      filter="${svtype_filter} & INFO/SVLEN >= ${min_size} & ${gt_filter}"
+      if [[ "${pass_only}" == "true" ]]; then
+        filter="${filter} & FILTER ~ \"PASS\""
+      fi
     fi
 
     bcftools query --include "${filter}" --format "${format}" "${vcf}" \
@@ -245,6 +253,11 @@ task MakeBincovQueryManifests {
     done < <(paste "${batch_names}" "${batch_sample_lists}")
 
     cat "${cnvs}" | xargs cat > merged_cnvs.tsv
+    if [[ ! -s merged_cnvs.tsv ]]; then
+      echo "ERROR: no CNVs to plot. No DEL or DUP in the input passed the filters" \
+        "(FILTER PASS if pass_only is true, SVLEN >= min_size, at least one carrier, or the IDs in variant_ids)." >&2
+      exit 1
+    fi
 
     mkdir manifests
     Rscript /opt/sv-pipeline/scripts/batch_variants.R merged_cnvs.tsv \

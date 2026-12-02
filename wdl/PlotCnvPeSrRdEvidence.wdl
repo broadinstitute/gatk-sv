@@ -17,6 +17,8 @@ workflow PlotCnvPeSrRdEvidence {
     # the variants will still be restricted to DELs and DUPs
     File? variant_ids
     Int min_size
+    # if true, only plot variants with FILTER PASS; if false, plot variants of any FILTER status
+    Boolean pass_only = true
     Int max_carriers_per_variant = 10
     Int? max_svlen
     Int variants_per_shard = 25
@@ -50,6 +52,7 @@ workflow PlotCnvPeSrRdEvidence {
           vcf = vcf,
           variant_ids = variant_ids,
           min_size = min_size,
+          pass_only = pass_only,
           max_carriers_per_variant = max_carriers_per_variant,
           sv_base_mini_docker = sv_base_mini_docker,
           runtime_attr_override = runtime_attr_extract_cnv_carriers
@@ -109,6 +112,7 @@ task ExtractCnvCarriers {
     File vcf
     File? variant_ids
     Int min_size
+    Boolean pass_only
     Int max_carriers_per_variant
     String sv_base_mini_docker
     RuntimeAttr? runtime_attr_override
@@ -145,6 +149,7 @@ task ExtractCnvCarriers {
     min_size='~{min_size}'
     max_carriers='~{max_carriers_per_variant}'
     variant_ids='~{if defined(variant_ids) then variant_ids else ""}'
+    pass_only='~{pass_only}'
 
     format='%CHROM\t%POS\t%INFO/END\t%INFO/SVLEN\t%ID\t%INFO/SVTYPE\t[%SAMPLE,]\n'
     svtype_filter='(INFO/SVTYPE == "DEL" || INFO/SVTYPE == "DUP")'
@@ -153,7 +158,10 @@ task ExtractCnvCarriers {
       cp "${variant_ids}" variant_ids.list
       filter="${svtype_filter} & ID=@variant_ids.list & ${gt_filter}"
     else
-      filter="${svtype_filter} & FILTER ~ \"PASS\" & INFO/SVLEN >= ${min_size} & ${gt_filter}"
+      filter="${svtype_filter} & INFO/SVLEN >= ${min_size} & ${gt_filter}"
+      if [[ "${pass_only}" == "true" ]]; then
+        filter="${filter} & FILTER ~ \"PASS\""
+      fi
     fi
 
     printf 'chr\tstart\tend\tsvlen\tvid\tsvtype\tsample_id\n' > carriers.tsv
