@@ -33,11 +33,7 @@ workflow PlotCnvReadDepth {
 
     RuntimeAttr? runtime_attr_extract_cnvs
     RuntimeAttr? runtime_attr_make_bincov_query_manifests
-    RuntimeAttr? runtime_attr_make_bincov_map
-    RuntimeAttr? runtime_attr_make_bincov_index_map
-    RuntimeAttr? runtime_attr_make_medians_map
     RuntimeAttr? runtime_attr_subset_bincov_matrix
-    RuntimeAttr? runtime_attr_make_bincov_subset_map
     RuntimeAttr? runtime_attr_shard_variants
     RuntimeAttr? runtime_attr_make_plots
     RuntimeAttr? runtime_attr_merge_plot_tars
@@ -62,54 +58,28 @@ workflow PlotCnvReadDepth {
       padding = padding,
       batch_name_list = batch_name_list,
       batch_sample_lists = batch_sample_lists,
+      medians_files = medians_files,
+      bincov_files = bincov_files,
+      bincov_index_files = bincov_index_files,
       sv_pipeline_docker = sv_pipeline_docker,
       runtime_attr_override = runtime_attr_make_bincov_query_manifests
   }
 
-  call MapFromArrays as MakeBincovMap {
-    input:
-      keys = batch_name_list,
-      values = bincov_files,
-      sv_base_mini_docker = sv_base_mini_docker,
-      runtime_attr_override = runtime_attr_make_bincov_map
-  }
-
-  call MapFromArrays as MakeBincovIndexMap {
-    input:
-      keys = batch_name_list,
-      values = bincov_index_files,
-      sv_base_mini_docker = sv_base_mini_docker,
-      runtime_attr_override = runtime_attr_make_bincov_index_map
-  }
-
-  call MapFromArrays as MakeMediansMap {
-    input:
-      keys = batch_name_list,
-      values = medians_files,
-      sv_base_mini_docker = sv_base_mini_docker,
-      runtime_attr_override = runtime_attr_make_medians_map
-  }
-
-  scatter (f in MakeBincovQueryManifests.manifests) {
-    String batch = basename(f, ".rdx")
-    call SubsetBincovMatrix {
-      input:
-        batch = batch,
-        manifest = f,
-        bincov = MakeBincovMap.m[batch],
-        bincov_index = MakeBincovIndexMap.m[batch],
-        medians = MakeMediansMap.m[batch],
-        sv_pipeline_docker = sv_pipeline_docker,
-        runtime_attr_override = runtime_attr_subset_bincov_matrix
+  # Batch data is matched by position in batch_name_list. Only batches with
+  # carriers of at least one variant have a manifest to subset.
+  scatter (i in range(length(batch_name_list))) {
+    if (MakeBincovQueryManifests.has_manifest[i] == "true") {
+      call SubsetBincovMatrix {
+        input:
+          batch = batch_name_list[i],
+          manifest = MakeBincovQueryManifests.batch_manifests[i],
+          bincov = bincov_files[i],
+          bincov_index = bincov_index_files[i],
+          medians = medians_files[i],
+          sv_pipeline_docker = sv_pipeline_docker,
+          runtime_attr_override = runtime_attr_subset_bincov_matrix
+      }
     }
-  }
-
-  call MapFromArrays as MakeBincovSubsetMap {
-    input:
-      keys = SubsetBincovMatrix.batch_out,
-      values = SubsetBincovMatrix.subsets,
-      sv_base_mini_docker = sv_base_mini_docker,
-      runtime_attr_override = runtime_attr_make_bincov_subset_map
   }
 
   call ShardVariants {
@@ -117,7 +87,8 @@ workflow PlotCnvReadDepth {
       variants = MakeBincovQueryManifests.merged_cnvs,
       sample_table = MakeBincovQueryManifests.sample_table,
       variants_per_shard = variants_per_shard,
-      bincov_subset_map = write_map(MakeBincovSubsetMap.m),
+      subset_batches = select_all(SubsetBincovMatrix.batch_out),
+      subset_tars = select_all(SubsetBincovMatrix.subsets),
       sv_base_mini_docker = sv_base_mini_docker,
       runtime_attr_override = runtime_attr_shard_variants
   }
@@ -213,6 +184,10 @@ task MakeBincovQueryManifests {
     Float padding
     Array[String] batch_name_list
     Array[File] batch_sample_lists
+    # used only to check that all arrays of batch data have the same length
+    Array[String] medians_files
+    Array[String] bincov_files
+    Array[String] bincov_index_files
     String sv_pipeline_docker
     RuntimeAttr? runtime_attr_override
   }
@@ -249,10 +224,18 @@ task MakeBincovQueryManifests {
     batch_sample_lists='~{write_lines(batch_sample_lists)}'
     padding=~{padding}
 
-    if [[ $(wc -l < "${batch_names}") -ne $(wc -l < "${batch_sample_lists}") ]]; then
-      echo "batch_name_list and batch_sample_lists must have the same length" >&2
+    n_batches=$(wc -l < "${batch_names}")
+    if [[ "${n_batches}" -eq 0 ]]; then
+      echo "ERROR: batch_name_list is empty; at least one batch is required" >&2
       exit 1
     fi
+    for f in "${batch_sample_lists}" '~{write_lines(medians_files)}' \
+      '~{write_lines(bincov_files)}' '~{write_lines(bincov_index_files)}'; do
+      if [[ $(wc -l < "${f}") -ne "${n_batches}" ]]; then
+        echo "ERROR: all arrays of batch data must have the same length as batch_name_list (${n_batches})" >&2
+        exit 1
+      fi
+    done
 
     # Build a headerless two-column TSV of sample ID and batch ID
     sample_table='sample_table.tsv'
@@ -266,12 +249,30 @@ task MakeBincovQueryManifests {
     mkdir manifests
     Rscript /opt/sv-pipeline/scripts/batch_variants.R merged_cnvs.tsv \
       "${sample_table}" manifests "${padding}"
+
+    # For each batch, in batch_name_list order, record whether it has a
+    # manifest and the manifest path. Batches without carriers get an empty
+    # placeholder that is never used.
+    mkdir placeholders
+    : > has_manifest.txt
+    : > batch_manifests.txt
+    while read -r batch; do
+      if [[ -f "manifests/${batch}.rdx" ]]; then
+        echo true >> has_manifest.txt
+        echo "manifests/${batch}.rdx" >> batch_manifests.txt
+      else
+        echo false >> has_manifest.txt
+        touch "placeholders/${batch}.rdx"
+        echo "placeholders/${batch}.rdx" >> batch_manifests.txt
+      fi
+    done < "${batch_names}"
   >>>
 
   output {
     File merged_cnvs = "merged_cnvs.tsv"
     File sample_table = "sample_table.tsv"
-    Array[File] manifests = glob("manifests/*.rdx")
+    Array[String] has_manifest = read_lines("has_manifest.txt")
+    Array[File] batch_manifests = read_lines("batch_manifests.txt")
   }
 }
 
@@ -339,14 +340,14 @@ task ShardVariants {
     File variants
     File sample_table
     Int variants_per_shard
-    File bincov_subset_map
+    Array[String] subset_batches
+    Array[String] subset_tars
     String sv_base_mini_docker
     RuntimeAttr? runtime_attr_override
   }
 
   Float disk_size = size(variants, "GB") * 3
     + size(sample_table, "GB")
-    + size(bincov_subset_map, "GB")
     + 16
 
   RuntimeAttr default_attr = object {
@@ -377,7 +378,8 @@ task ShardVariants {
     variants='~{variants}'
     sample_table='~{sample_table}'
     variants_per_shard=~{variants_per_shard}
-    bincov_subset_map='~{bincov_subset_map}'
+    bincov_subset_map='bincov_subset_map.tsv'
+    paste '~{write_lines(subset_batches)}' '~{write_lines(subset_tars)}' > "${bincov_subset_map}"
 
     mkdir shards batches bincov
     split -l "${variants_per_shard}" "${variants}" shards/cnvs_
@@ -550,60 +552,5 @@ task MergePlotTars {
 
   output {
     File plots = "${plot_prefix}.tar.gz"
-  }
-}
-
-task MapFromArrays {
-  input {
-    Array[String] keys
-    Array[String] values
-    String sv_base_mini_docker
-    RuntimeAttr? runtime_attr_override
-  }
-
-  RuntimeAttr default_attr = object {
-    cpu_cores: 1,
-    mem_gb: 1.0,
-    disk_gb: 16,
-    boot_disk_gb: 8,
-    preemptible_tries: 3,
-    max_retries: 1
-  }
-  RuntimeAttr runtime_attr = select_first([runtime_attr_override, default_attr])
-
-  runtime {
-    cpu: select_first([runtime_attr.cpu_cores, default_attr.cpu_cores])
-    memory: select_first([runtime_attr.mem_gb, default_attr.mem_gb]) + " GiB"
-    disks: "local-disk " + select_first([runtime_attr.disk_gb, default_attr.disk_gb]) + " HDD"
-    bootDiskSizeGb: select_first([runtime_attr.boot_disk_gb, default_attr.boot_disk_gb])
-    docker: sv_base_mini_docker
-    preemptible: select_first([runtime_attr.preemptible_tries, default_attr.preemptible_tries])
-    maxRetries: select_first([runtime_attr.max_retries, default_attr.max_retries])
-  }
-
-  command <<<
-    set -o errexit
-    set -o nounset
-    set -o pipefail
-
-    keys='~{write_lines(keys)}'
-    values='~{write_lines(values)}'
-
-    n_keys=$(wc -l < "${keys}")
-    n_values=$(wc -l < "${values}")
-    if [[ "${n_keys}" -eq 0 ]]; then
-      echo "ERROR: got empty keys and values arrays; at least one batch is required" >&2
-      exit 1
-    fi
-    if [[ "${n_keys}" -ne "${n_values}" ]]; then
-      echo "ERROR: got ${n_keys} keys but ${n_values} values; the arrays must have the same length and order" >&2
-      exit 1
-    fi
-
-    paste "${keys}" "${values}" > map.tsv
-  >>>
-
-  output {
-    Map[String, String] m = read_map("map.tsv")
   }
 }
