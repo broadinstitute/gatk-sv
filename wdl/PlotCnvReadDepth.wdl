@@ -264,20 +264,24 @@ task MakeBincovQueryManifests {
       "${sample_table}" manifests "${padding}"
 
     # For each batch, in batch_name_list order, record whether it has a
-    # manifest and the manifest path. Batches without carriers get an empty
-    # placeholder that is never used.
-    mkdir placeholders
+    # manifest, and put its manifest in ordered_manifests/ named by its
+    # zero-padded position so the glob output is in batch_name_list order.
+    # Batches without carriers get an empty placeholder that is never used.
+    # glob is used because Cromwell does not delocalize File outputs whose
+    # paths come from read_lines.
+    mkdir ordered_manifests
     : > has_manifest.txt
-    : > batch_manifests.txt
+    i=0
     while read -r batch; do
+      ordered="ordered_manifests/$(printf '%08d' "${i}").rdx"
       if [[ -f "manifests/${batch}.rdx" ]]; then
         echo true >> has_manifest.txt
-        echo "manifests/${batch}.rdx" >> batch_manifests.txt
+        mv "manifests/${batch}.rdx" "${ordered}"
       else
         echo false >> has_manifest.txt
-        touch "placeholders/${batch}.rdx"
-        echo "placeholders/${batch}.rdx" >> batch_manifests.txt
+        touch "${ordered}"
       fi
+      i=$((i + 1))
     done < "${batch_names}"
   >>>
 
@@ -285,7 +289,7 @@ task MakeBincovQueryManifests {
     File merged_cnvs = "merged_cnvs.tsv"
     File sample_table = "sample_table.tsv"
     Array[String] has_manifest = read_lines("has_manifest.txt")
-    Array[File] batch_manifests = read_lines("batch_manifests.txt")
+    Array[File] batch_manifests = glob("ordered_manifests/*.rdx")
   }
 }
 
