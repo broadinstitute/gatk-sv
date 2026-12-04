@@ -30,13 +30,14 @@ workflow DropSamplesAndRefresh {
 
     # NCR
     File apply_filters_script
+    Float? no_call_rate_cutoff
 
     # SanitizeHeader
     String? drop_fields
     File? sample_id_rename_map
 
     # AnnotateVcf
-    File protein_coding_gtf
+    File? protein_coding_gtf
     Int anno_sv_per_shard
     File ped_file
     File par_bed
@@ -88,21 +89,24 @@ workflow DropSamplesAndRefresh {
 
   String? cohort_id_ = if (rename_vids) then prefix else NONE_STRING
 
-  call ncr.ApplyNCRAndRefArtifactFilters {
-    input:
-      vcfs=select_first([DropSamples.vcfs_subset, PreprocessVcf.outvcf, vcfs]),
-      apply_filters_script=apply_filters_script,
-      primary_contigs_list=primary_contigs_list,
-      prefix = "~{prefix}.ncr_and_refartifact",
-      cohort_id=cohort_id_,
-      ploidy_table=ploidy_table,
-      sv_pipeline_docker=sv_pipeline_docker,
-      sv_base_mini_docker=sv_base_mini_docker
+  if (defined(no_call_rate_cutoff)) {
+    call ncr.ApplyNCRAndRefArtifactFilters {
+      input:
+        vcfs=select_first([DropSamples.vcfs_subset, PreprocessVcf.outvcf, vcfs]),
+        apply_filters_script=apply_filters_script,
+        primary_contigs_list=primary_contigs_list,
+        prefix = "~{prefix}.ncr_and_refartifact",
+        cohort_id=cohort_id_,
+        ploidy_table=ploidy_table,
+        sv_pipeline_docker=sv_pipeline_docker,
+        sv_base_mini_docker=sv_base_mini_docker
+    }
   }
+
 
   call anno.AnnotateVcf {
     input:
-      vcfs=ApplyNCRAndRefArtifactFilters.filtered_vcfs,
+      vcfs=select_first([ApplyNCRAndRefArtifactFilters.filtered_vcfs, DropSamples.vcfs_subset, PreprocessVcf.outvcf, vcfs]),
       contig_list=primary_contigs_list,
       prefix=prefix,
       protein_coding_gtf=protein_coding_gtf,
@@ -121,7 +125,7 @@ workflow DropSamplesAndRefresh {
   if (defined(related_samples)) {
     call subset.SubsetVcfBySamples as SubsetToUnrelated {
       input:
-        vcfs=ApplyNCRAndRefArtifactFilters.filtered_vcfs,
+        vcfs=select_first([ApplyNCRAndRefArtifactFilters.filtered_vcfs, DropSamples.vcfs_subset, PreprocessVcf.outvcf, vcfs]),
         list_of_samples=select_first([related_samples]),
         remove_samples=true,
         remove_private_sites=true,
@@ -284,6 +288,6 @@ workflow DropSamplesAndRefresh {
     File? unrelated_sites_qc_tarball = UnrelatedQc.sv_vcf_qc_output
     File? unrelated_bed_file = UnrelatedQc.vcf2bed_output
 
-    Array[File] vid_rename_maps = ApplyNCRAndRefArtifactFilters.id_rename_maps
+    Array[File]? vid_rename_maps = ApplyNCRAndRefArtifactFilters.id_rename_maps
   }
 }

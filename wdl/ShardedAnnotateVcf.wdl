@@ -16,7 +16,7 @@ workflow ShardedAnnotateVcf {
     String prefix
     String contig
 
-    File protein_coding_gtf
+    File? protein_coding_gtf
     File? noncoding_bed
     Int? promoter_window
     Int? max_breakend_as_cnv_length
@@ -83,24 +83,26 @@ workflow ShardedAnnotateVcf {
       }
     }
 
-    call func.AnnotateFunctionalConsequences {
-      input:
-        vcf = select_first([SubsetVcfBySamplesList.vcf_subset, ScatterVcf.shards[i]]),
-        vcf_index = SubsetVcfBySamplesList.vcf_subset_index,
-        prefix = shard_prefix,
-        protein_coding_gtf = protein_coding_gtf,
-        noncoding_bed = noncoding_bed,
-        promoter_window = promoter_window,
-        max_breakend_as_cnv_length = max_breakend_as_cnv_length,
-        additional_args = svannotate_additional_args,
-        gatk_docker = gatk_docker,
-        runtime_attr_svannotate = runtime_attr_svannotate
+    if (defined(protein_coding_gtf)) {
+      call func.AnnotateFunctionalConsequences {
+        input:
+          vcf = select_first([SubsetVcfBySamplesList.vcf_subset, ScatterVcf.shards[i]]),
+          vcf_index = SubsetVcfBySamplesList.vcf_subset_index,
+          prefix = shard_prefix,
+          protein_coding_gtf = protein_coding_gtf,
+          noncoding_bed = noncoding_bed,
+          promoter_window = promoter_window,
+          max_breakend_as_cnv_length = max_breakend_as_cnv_length,
+          additional_args = svannotate_additional_args,
+          gatk_docker = gatk_docker,
+          runtime_attr_svannotate = runtime_attr_svannotate
+      }
     }
 
     if (contig == "chrX") {
       call FixGTPloidy {
         input:
-          vcf = AnnotateFunctionalConsequences.annotated_vcf,
+          vcf = select_first([AnnotateFunctionalConsequences.annotated_vcf, SubsetVcfBySamplesList.vcf_subset, ScatterVcf.shards[i]]),
           prefix = shard_prefix,
           sv_pipeline_docker = sv_pipeline_docker
       }
@@ -108,7 +110,7 @@ workflow ShardedAnnotateVcf {
     # Compute AC, AN, and AF per population & sex combination
     call ComputeAFs {
       input:
-        vcf = select_first([FixGTPloidy.gt_ploidy_fixed_vcf, AnnotateFunctionalConsequences.annotated_vcf]),
+        vcf = select_first([FixGTPloidy.gt_ploidy_fixed_vcf, AnnotateFunctionalConsequences.annotated_vcf, SubsetVcfBySamplesList.vcf_subset, ScatterVcf.shards[i]]),
         prefix = shard_prefix,
         sample_pop_assignments = sample_pop_assignments,
         ped_file = ped_file,
