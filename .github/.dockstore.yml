@@ -204,6 +204,7 @@ workflows:
     filters:
       branches:
         - eph_aou_refresh
+        - eph_subset_and_calcaf
 
   - subclass: WDL
     name: Vapor

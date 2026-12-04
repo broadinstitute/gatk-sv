@@ -14,7 +14,6 @@ workflow ShardedAnnotateVcf {
     File vcf
     File vcf_idx
     String prefix
-    String contig
 
     File? protein_coding_gtf
     File? noncoding_bed
@@ -27,11 +26,7 @@ workflow ShardedAnnotateVcf {
     File? ped_file                # Used for M/F AF calculations
     File? par_bed
     File? allosomes_list
-    Int   sv_per_shard
-
-    File? ref_bed              # File with external allele frequencies
-    String? ref_prefix         # prefix name for external AF call set (required if ref_bed set)
-    Array[String]? population  # populations to annotate external AF for (required if ref_bed set)
+    Int sv_per_shard
 
     String sv_pipeline_docker
     String sv_base_mini_docker
@@ -49,29 +44,19 @@ workflow ShardedAnnotateVcf {
     RuntimeAttr? runtime_attr_concat
   }
 
-  if (defined(ref_bed)) {
-    call eaf.SplitRefBed {
-      input:
-        bed = select_first([ref_bed]),
-        contig = contig,
-        sv_base_mini_docker = sv_base_mini_docker,
-        runtime_attr_override = runtime_attr_split_ref_bed
-    }
-  }
-
+  
   call MiniTasks.ScatterVcf {
     input:
       vcf = vcf,
       vcf_index = vcf_idx,
       prefix = prefix,
       records_per_shard = sv_per_shard,
-      contig = contig,
       sv_pipeline_docker = sv_pipeline_docker,
       runtime_attr_override = runtime_attr_scatter_vcf
   }
 
   scatter (i in range(length(ScatterVcf.shards))) {
-    String shard_prefix = "~{prefix}.~{contig}.~{i}"
+    String shard_prefix = "~{prefix}.~{i}"
 
     if (defined(sample_keep_list)) {
       call util.SubsetVcfBySamplesList {
@@ -99,18 +84,10 @@ workflow ShardedAnnotateVcf {
       }
     }
 
-    if (contig == "chrX") {
-      call FixGTPloidy {
-        input:
-          vcf = select_first([AnnotateFunctionalConsequences.annotated_vcf, SubsetVcfBySamplesList.vcf_subset, ScatterVcf.shards[i]]),
-          prefix = shard_prefix,
-          sv_pipeline_docker = sv_pipeline_docker
-      }
-    }
     # Compute AC, AN, and AF per population & sex combination
     call ComputeAFs {
       input:
-        vcf = select_first([FixGTPloidy.gt_ploidy_fixed_vcf, AnnotateFunctionalConsequences.annotated_vcf, SubsetVcfBySamplesList.vcf_subset, ScatterVcf.shards[i]]),
+        vcf = select_first([AnnotateFunctionalConsequences.annotated_vcf, SubsetVcfBySamplesList.vcf_subset, ScatterVcf.shards[i]]),
         prefix = shard_prefix,
         sample_pop_assignments = sample_pop_assignments,
         ped_file = ped_file,
@@ -120,35 +97,14 @@ workflow ShardedAnnotateVcf {
         runtime_attr_override = runtime_attr_compute_AFs
     }
 
-    if (defined(ref_bed)) {
-      call eaf.AnnotateExternalAFPerShard {
-        input:
-          vcf = ComputeAFs.af_vcf,
-          vcf_idx = ComputeAFs.af_vcf_idx,
-          split_ref_bed_del = select_first([SplitRefBed.del]),
-          split_ref_bed_dup = select_first([SplitRefBed.dup]),
-          split_ref_bed_ins = select_first([SplitRefBed.ins]),
-          split_ref_bed_inv = select_first([SplitRefBed.inv]),
-          split_ref_bed_bnd = select_first([SplitRefBed.bnd]),
-          population = select_first([population]),
-          ref_prefix = select_first([ref_prefix]),
-          prefix = shard_prefix,
-          sv_base_mini_docker = sv_base_mini_docker,
-          sv_pipeline_docker = sv_pipeline_docker,
-          runtime_attr_modify_vcf = runtime_attr_modify_vcf,
-          runtime_attr_split_query_vcf = runtime_attr_split_query_vcf,
-          runtime_attr_bedtools_closest = runtime_attr_bedtools_closest,
-          runtime_attr_select_matched_svs = runtime_attr_select_matched_svs
-      }
-    }
   }
 
   call MiniTasks.ConcatVcfs {
     input:
-      vcfs= if (defined (ref_bed)) then select_all(AnnotateExternalAFPerShard.annotated_vcf) else ComputeAFs.af_vcf,
-      vcfs_idx= if (defined (ref_bed)) then select_all(AnnotateExternalAFPerShard.annotated_vcf_tbi) else ComputeAFs.af_vcf_idx,
+      vcfs= ComputeAFs.af_vcf,
+      vcfs_idx= ComputeAFs.af_vcf_idx,
       naive=true,
-      outfile_prefix="~{prefix}.~{contig}.annotated",
+      outfile_prefix="~{prefix}.annotated",
       sv_base_mini_docker=sv_base_mini_docker,
       runtime_attr_override=runtime_attr_concat
   }
