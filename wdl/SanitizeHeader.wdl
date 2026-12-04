@@ -7,7 +7,6 @@ workflow SanitizeHeader {
     Array[File] vcfs
     String prefix
     String drop_fields
-    File sample_id_rename_map
     File primary_contigs_list
     String sv_pipeline_docker
     RuntimeAttr? runtime_attr_sanitize_header
@@ -21,7 +20,6 @@ workflow SanitizeHeader {
         vcf_index="~{vcfs[i]}.tbi",
         prefix="~{prefix}.~{contigs[i]}",
         drop_fields=drop_fields,
-        sample_id_rename_map=sample_id_rename_map,
         sv_pipeline_docker=sv_pipeline_docker,
         runtime_attr_override=runtime_attr_sanitize_header
     }
@@ -39,7 +37,6 @@ task SanitizeHeaderTask {
     File vcf
     File vcf_index
     String prefix
-    File sample_id_rename_map
     String drop_fields
     String sv_pipeline_docker
     RuntimeAttr? runtime_attr_override
@@ -67,30 +64,7 @@ task SanitizeHeaderTask {
   command <<<
     set -euxo pipefail
 
-    bcftools query -l ~{vcf} | sort > samples.list
-    python <<CODE
-with open("~{sample_id_rename_map}", 'r') as rename, open("samples.list", 'r') as header:
-  all_to_rename = set()
-  for line in rename:
-    all_to_rename.add(line.strip("\n").split("\t")[0])  # create set of sample IDs to rename
-  for line in header:
-    sample = line.strip("\n")
-    if sample not in all_to_rename:
-      raise ValueError(f"Sample {sample} is in the VCF header but not in the renaming map")
-CODE
-
-    bcftools view --no-version -h ~{vcf} > header.vcf
-
-    grep -v -e ^"##bcftools" header.vcf \
-      -e ^"##source=depth" \
-      -e ^"##source=cleanvcf" \
-      -e ^"##ALT=<ID=UNR" \
-      -e "assembly=38" \
-      | sed 's/Split read genotype quality/Split-read genotype quality/g' \
-      | sed 's/##ALT=<ID=BND,Description="Translocation">/##ALT=<ID=BND,Description="Breakend">/g' > newheader.vcf
-
-    bcftools reheader -h newheader.vcf ~{vcf} --samples ~{sample_id_rename_map} \
-      | bcftools annotate -x ~{drop_fields} \
+    bcftools annotate ~{vcf} -x ~{drop_fields} \
         --no-version \
         -O z \
         -o ~{prefix}.vcf.gz

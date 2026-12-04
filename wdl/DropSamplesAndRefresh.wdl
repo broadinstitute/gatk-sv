@@ -51,9 +51,13 @@ workflow DropSamplesAndRefresh {
     }
   }
 
+  File vcf_ = select_first([SanitizeHeaderTask.out, PreprocessVcf.outvcf, vcf])
+  File vcf_idx_ = vcf_ + ".tbi"
+
   call anno.ShardedAnnotateVcf {
     input:
-      vcf=select_first([SanitizeHeaderTask.out, PreprocessVcf.outvcf, vcf]),
+      vcf=vcf_,
+      vcf_idx = vcf_idx_,
       prefix=prefix,
       ped_file=ped_file,
       par_bed=par_bed,
