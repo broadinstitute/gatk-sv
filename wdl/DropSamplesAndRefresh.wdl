@@ -64,7 +64,7 @@ workflow DropSamplesAndRefresh {
   Array[String] contigs = read_lines(primary_contigs_list)
 
   if (defined(bcftools_preprocessing_options)) {
-    scatter (i in range(length(contigs))) {
+    scatter (i in range(length(vcfs))) {
       call collect.PreprocessVcf {
         input:
           vcf = vcfs[i],

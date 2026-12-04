@@ -46,7 +46,7 @@ workflow AnnotateVcf {
 
   Array[String] contigs = read_lines(contig_list)
 
-  scatter (i in range(length(contigs))) {
+  scatter (i in range(length(vcfs))) {
     call sharded_annotate_vcf.ShardedAnnotateVcf {
       input:
         vcf = vcfs[i],
