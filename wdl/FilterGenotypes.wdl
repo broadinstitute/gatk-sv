@@ -16,6 +16,8 @@ workflow FilterGenotypes {
     File? optimized_sl_cutoff_table # Overrides sl_cutoff_table if provided
     String? sl_filter_args # Explicitly set SL arguments - see apply_sl_filter.py
 
+    File? sl_filter_script
+
     # Genomic context annotation with GATK SVRegionOverlap, required if sl_cutoff_table has a "gc" column.
     # Skipped if region_names is empty. Region names must include SR, SD, and RM (US is assigned to the rest).
     Array[File] region_files = []
@@ -80,6 +82,7 @@ workflow FilterGenotypes {
         sl_cutoff_table=select_first([optimized_sl_cutoff_table, sl_cutoff_table]),
         args=sl_filter_args,
         output_prefix="~{output_prefix_}.filter_genotypes.shard_~{i}",
+        script=sl_filter_script,
         sv_pipeline_docker=sv_pipeline_docker
     }
   }
