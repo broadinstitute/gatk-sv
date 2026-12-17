@@ -20,6 +20,15 @@ workflow FilterGenotypesByContig {
     File? optimized_sl_cutoff_table # Overrides sl_cutoff_table if provided
     String? sl_filter_args # Explicitly set SL arguments - see apply_sl_filter.py
 
+    # Genomic context annotation with GATK SVRegionOverlap, required if sl_cutoff_table has a "gc" column.
+    # Skipped if region_names is empty. Region names must include SR, SD, and RM (US is assigned to the rest).
+    Array[File] region_files = []
+    Array[File] region_file_indexes = []
+    Array[String] region_names = []
+    File? reference_dict
+    String? gatk_docker
+    RuntimeAttr? runtime_attr_region_overlap
+
     Int filter_vcf_records_per_shard = 20000
     String? header_drop_fields # Uses FilterGenotypes default if not provided
 
@@ -52,6 +61,12 @@ workflow FilterGenotypesByContig {
         sl_cutoff_table=sl_cutoff_table,
         optimized_sl_cutoff_table=optimized_sl_cutoff_table,
         sl_filter_args=sl_filter_args,
+        region_files=region_files,
+        region_file_indexes=region_file_indexes,
+        region_names=region_names,
+        reference_dict=reference_dict,
+        gatk_docker=gatk_docker,
+        runtime_attr_region_overlap=runtime_attr_region_overlap,
         filter_vcf_records_per_shard=filter_vcf_records_per_shard,
         header_drop_fields=header_drop_fields,
         primary_contigs_fai=primary_contigs_fai,

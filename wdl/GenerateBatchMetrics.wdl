@@ -358,7 +358,7 @@ task AggregateDepthEvidence {
 task SVRegionOverlap {
   input {
     File vcf
-    File vcf_index
+    File? vcf_index  # Indexed if not provided
     File reference_dict
     String output_prefix
     Array[File] region_files
@@ -409,8 +409,16 @@ task SVRegionOverlap {
     JVM_MAX_MEM=$(getJavaMem MemTotal)
     echo "JVM memory: $JVM_MAX_MEM"
 
+    VCF="~{vcf}"
+    if ! ~{defined(vcf_index)}; then
+      # Link into the working directory so the index can be written next to the vcf
+      ln -s "~{vcf}" input.vcf.gz
+      tabix -p vcf input.vcf.gz
+      VCF=input.vcf.gz
+    fi
+
     gatk --java-options "-Xmx${JVM_MAX_MEM}" SVRegionOverlap \
-      -V ~{vcf} \
+      -V $VCF \
       -O ~{output_prefix}.vcf.gz \
       --sequence-dictionary ~{reference_dict} \
       --track-intervals ~{sep=" --track-intervals " region_files} \

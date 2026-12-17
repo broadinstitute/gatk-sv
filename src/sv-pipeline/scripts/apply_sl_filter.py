@@ -5,7 +5,7 @@ import sys
 import pysam
 import math
 from numpy import median
-from typing import List, Text, Dict, Optional
+from typing import List, Text, Dict, Optional, Tuple
 
 _gt_no_call_map = dict()
 _gt_hom_var_map = dict()
@@ -14,6 +14,9 @@ _gt_to_filter_status_map = dict()
 _gt_to_filter_gt_map = dict()
 _cnv_types = ('DEL', 'DUP')
 _HIGH_NCR_FILTER = "HIGH_NCR"
+# Genomic contexts in order of precedence; if none overlap, record is assigned _DEFAULT_CONTEXT
+_CONTEXT_PRECEDENCE = ('SR', 'SD', 'RM')
+_DEFAULT_CONTEXT = 'US'
 
 
 def _is_no_call(gt):
@@ -147,11 +150,29 @@ def _apply_filter(record, sl_threshold, ploidy_dict, apply_hom_ref, ncr_threshol
             del record.info[field]
 
 
-def get_threshold(record, cutoff_rules):
+def get_genomic_context(record) -> Text:
+    """
+    Assigns a genomic context using NUM_END_OVERLAPS_{context} INFO fields. Contexts are checked in order
+    (SR, SD, RM) and the first with a value > 0 is used. Otherwise, the context is US.
+    """
+    for context in _CONTEXT_PRECEDENCE:
+        val = record.info.get(f"NUM_END_OVERLAPS_{context}", None)
+        if isinstance(val, tuple):
+            val = val[0] if len(val) > 0 else None
+        if val is not None and val > 0:
+            return context
+    return _DEFAULT_CONTEXT
+
+
+def get_threshold(record, cutoff_rules, use_gc=False):
     svtype = record.info['SVTYPE']
     svlen = record.info.get('SVLEN', None)
+    gc = get_genomic_context(record) if use_gc else None
     for rule in cutoff_rules:
         if rule['sv_type'] != svtype:
+            continue
+
+        if use_gc and rule['gc'] is not None and rule['gc'] != gc:
             continue
 
         if rule['min_size'] is not None and (svlen is None or svlen < rule['min_size']):
@@ -165,12 +186,12 @@ def get_threshold(record, cutoff_rules):
     return None
 
 
-def process(vcf, fout, ploidy_dict, cutoff_rules, args):
+def process(vcf, fout, ploidy_dict, cutoff_rules, args, use_gc=False):
     n_samples = float(len(fout.header.samples))
     if n_samples == 0:
         raise ValueError("This is a sites-only vcf")
     for record in vcf:
-        sl_threshold = get_threshold(record=record, cutoff_rules=cutoff_rules)
+        sl_threshold = get_threshold(record=record, cutoff_rules=cutoff_rules, use_gc=use_gc)
         _apply_filter(record=record, sl_threshold=sl_threshold,
                       ploidy_dict=ploidy_dict, apply_hom_ref=args.apply_hom_ref,
                       ncr_threshold=args.ncr_threshold,
@@ -204,33 +225,41 @@ def _parse_ploidy_table(path: Text) -> Dict[Text, Dict[Text, int]]:
     return ploidy_dict
 
 
-def _parse_sl_cutoff_table(path: Text) -> List[Dict[Text, float]]:
+def _parse_sl_cutoff_table(path: Text) -> Tuple[List[Dict[Text, float]], bool]:
     """
     Parses tsv of SL cutoff values.
 
     Parameters
     ----------
     path: Text
-        table path with columns: sv_type, min_size, max_size, sl_cutoff
+        table path with columns: sv_type, min_size, max_size, sl_cutoff, and optionally gc (genomic context,
+        one of SR, SD, RM, US). A blank, "NA", or "." gc value in a row matches any context.
 
     Returns
     -------
-    List[Dict[Text, float]]
-        list of cutoff rules
+    Tuple[List[Dict[Text, float]], bool]
+        list of cutoff rules, and whether the table has a gc column
     """
     cutoff_rules = []
     with open(path, 'r') as f:
-        f.readline()
+        header = f.readline().rstrip('\n').split('\t')
+        has_gc = len(header) > 4 and header[4].strip().lower() == 'gc'
         for line in f:
-            tokens = line.strip().split('\t')
+            if not line.strip():
+                continue
+            tokens = line.rstrip('\n').split('\t')
+            gc = None
+            if has_gc and len(tokens) > 4 and tokens[4].strip() not in ('', 'NA', '.'):
+                gc = tokens[4].strip().upper()
             rule = {
                 'sv_type': tokens[0],
                 'min_size': None if tokens[1] == '-1' else float(tokens[1]),
                 'max_size': None if tokens[2] == '-1' else float(tokens[2]),
-                'sl_cutoff': float(tokens[3])
+                'sl_cutoff': float(tokens[3]),
+                'gc': gc
             }
             cutoff_rules.append(rule)
-    return cutoff_rules
+    return cutoff_rules, has_gc
 
 
 def _parse_arguments(argv: List[Text]) -> argparse.Namespace:
@@ -242,7 +271,9 @@ def _parse_arguments(argv: List[Text]) -> argparse.Namespace:
     parser.add_argument('--vcf', type=str, help='Input vcf (defaults to stdin)')
     parser.add_argument('--out', type=str, help='Output file (defaults to stdout)')
     parser.add_argument('--ploidy-table', type=str, required=True, help='Ploidy table tsv')
-    parser.add_argument('--sl-cutoff-table', type=str, help='TSV table with columns: sv_type, min_size, max_size, sl_cutoff')
+    parser.add_argument('--sl-cutoff-table', type=str, help='TSV table with columns: sv_type, min_size, max_size, sl_cutoff, and optionally gc (genomic '
+                             'context: SR, SD, RM, or US). If gc is present, the VCF must have '
+                             'NUM_END_OVERLAPS_{SR,SD,RM} INFO fields (see GATK SVRegionOverlap).')
 
     parser.add_argument('--apply-hom-ref', action='store_true',
                         help='Set filtered genotypes to hom-ref (0/0) instead of no-call (./.)')
@@ -295,9 +326,10 @@ def main(argv: Optional[List[Text]] = None):
 
     ploidy_dict = _parse_ploidy_table(args.ploidy_table)
     cutoff_rules = []
+    use_gc = False
     if args.sl_cutoff_table:
-        cutoff_rules = _parse_sl_cutoff_table(args.sl_cutoff_table)
-    process(vcf, fout, ploidy_dict, cutoff_rules, args)
+        cutoff_rules, use_gc = _parse_sl_cutoff_table(args.sl_cutoff_table)
+    process(vcf, fout, ploidy_dict, cutoff_rules, args, use_gc=use_gc)
     fout.close()
 
 

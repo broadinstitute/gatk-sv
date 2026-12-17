@@ -237,6 +237,7 @@ workflows:
       branches:
         - main
         - aou_p3_vj_multi_contig_workflows
+        - eph_sl_cutoffs_by_gc
       tags:
         - /.*/
 

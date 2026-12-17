@@ -3,6 +3,7 @@ version 1.0
 import "Structs.wdl"
 import "TasksMakeCohortVcf.wdl" as tasks_cohort
 import "MainVcfQc.wdl" as qc
+import "GenerateBatchMetrics.wdl" as gbm
 
 workflow FilterGenotypes {
 
@@ -14,6 +15,15 @@ workflow FilterGenotypes {
     File sl_cutoff_table # Sl filtering cutoff table
     File? optimized_sl_cutoff_table # Overrides sl_cutoff_table if provided
     String? sl_filter_args # Explicitly set SL arguments - see apply_sl_filter.py
+
+    # Genomic context annotation with GATK SVRegionOverlap, required if sl_cutoff_table has a "gc" column.
+    # Skipped if region_names is empty. Region names must include SR, SD, and RM (US is assigned to the rest).
+    Array[File] region_files = []
+    Array[File] region_file_indexes = []
+    Array[String] region_names = []
+    File? reference_dict  # Required if region_names is non-empty
+    String? gatk_docker   # Required if region_names is non-empty
+    RuntimeAttr? runtime_attr_region_overlap
 
     Int filter_vcf_records_per_shard = 20000
     String header_drop_fields = "FILTER/LOW_QUALITY,FORMAT/TRUTH_CN_EQUAL,FORMAT/GT_FILTER,FORMAT/CONC_ST,INFO/STATUS,INFO/TRUTH_AC,INFO/TRUTH_AN,INFO/TRUTH_AF,INFO/TRUTH_VID,INFO/CNV_CONCORDANCE,INFO/GENOTYPE_CONCORDANCE,INFO/HET_PPV,INFO/HET_SENSITIVITY,INFO/HOMVAR_PPV,INFO/HOMVAR_SENSITIVITY,INFO/MINSL,INFO/NON_REF_GENOTYPE_CONCORDANCE,INFO/SL_MAX,INFO/SL_MEAN,INFO/VAR_PPV,INFO/VAR_SENSITIVITY,INFO/VAR_SPECIFICITY"
@@ -37,6 +47,8 @@ workflow FilterGenotypes {
 
   String output_prefix_ = if defined(output_prefix) then select_first([output_prefix]) else basename(vcf, ".vcf.gz")
 
+  Boolean annotate_regions = length(region_names) > 0
+
   call tasks_cohort.ScatterVcf as ScatterForFilter {
     input:
       vcf=vcf,
@@ -46,9 +58,23 @@ workflow FilterGenotypes {
   }
 
   scatter ( i in range(length(ScatterForFilter.shards)) ) {
+    if (annotate_regions) {
+      call gbm.SVRegionOverlap {
+        input:
+          vcf=ScatterForFilter.shards[i],
+          reference_dict=select_first([reference_dict]),
+          output_prefix="~{output_prefix_}.filter_genotypes.region_overlap.shard_~{i}",
+          region_files=region_files,
+          region_file_indexes=region_file_indexes,
+          region_names=region_names,
+          gatk_docker=select_first([gatk_docker]),
+          runtime_attr_override=runtime_attr_region_overlap
+      }
+    }
+
     call FilterVcf {
       input:
-        vcf=ScatterForFilter.shards[i],
+        vcf=select_first([SVRegionOverlap.out, ScatterForFilter.shards[i]]),
         ploidy_table=ploidy_table,
         ncr_threshold=no_call_rate_cutoff,
         sl_cutoff_table=select_first([optimized_sl_cutoff_table, sl_cutoff_table]),
