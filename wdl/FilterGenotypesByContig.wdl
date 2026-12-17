@@ -32,6 +32,8 @@ workflow FilterGenotypesByContig {
     Int filter_vcf_records_per_shard = 20000
     String? header_drop_fields # Uses FilterGenotypes default if not provided
 
+    File? sl_filter_script
+
     # For MainVcfQc
     File primary_contigs_fai
     File? ped_file
@@ -71,6 +73,7 @@ workflow FilterGenotypesByContig {
         header_drop_fields=header_drop_fields,
         primary_contigs_fai=primary_contigs_fai,
         run_qc=false,
+        sl_filter_script=sl_filter_script,
         sv_base_mini_docker=sv_base_mini_docker,
         sv_pipeline_docker=sv_pipeline_docker
     }
