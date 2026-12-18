@@ -287,3 +287,12 @@ workflows:
         - main
       tags:
         - /.*/
+
+  - subclass: WDL
+    name: PerGenomeDistribution
+    primaryDescriptorPath: /wdl/PerGenomeDistribution.wdl
+    filters:
+      branches:
+        - eph_af_dist_per_genome
+      tags:
+        - /.*/
